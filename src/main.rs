@@ -288,10 +288,18 @@ fn run_cli(command: cli::Commands, json: bool) -> Result<()> {
         }
         cli::Commands::Rename { session_id, name } => {
             let _lock = acquire_lock()?;
-            let new_tmux_name = tmux::sanitize_tmux_name(&name);
-            // Rename the live tmux session if it exists
             let tree = db.get_tree()?;
-            if let Some(session) = find_session_in_tree(&tree, &session_id) {
+            let session = find_session_in_tree(&tree, &session_id);
+            // Keep stored tmux names unique, as the TUI rename does: `nexus
+            // launch` starts the session under this name and passes it to
+            // Claude as `--name`.
+            let new_tmux_name = tmux::sanitize_tmux_name(&name);
+            let exclude_id = session.map_or(session_id.as_str(), |s| s.session_id.as_str());
+            let new_tmux_name = db
+                .next_unique_tmux_name(&new_tmux_name, Some(exclude_id))
+                .unwrap_or(new_tmux_name);
+            // Rename the live tmux session if it exists
+            if let Some(session) = session {
                 if let Some(ref old_tmux) = session.tmux_name {
                     let tmux = tmux::TmuxManager::new(&config.tmux.socket_name);
                     let _ = tmux.rename_session(old_tmux, &new_tmux_name);
