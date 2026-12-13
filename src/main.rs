@@ -309,10 +309,13 @@ fn run_cli(command: cli::Commands, json: bool) -> Result<()> {
             if json {
                 println!(
                     "{}",
-                    serde_json::json!({"status": "renamed", "session": session_id, "name": name})
+                    serde_json::json!({"status": "renamed", "session": session_id, "name": name, "tmux_name": new_tmux_name})
                 );
             } else {
-                println!("Renamed session '{}' to '{}'", session_id, name);
+                println!(
+                    "Renamed session '{}' to '{}' (tmux name '{}')",
+                    session_id, name, new_tmux_name
+                );
             }
         }
         cli::Commands::Move { session_id, group } => {
