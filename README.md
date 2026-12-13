@@ -19,7 +19,7 @@ Nexus gives you a persistent, organized workspace for managing multiple coding-a
 - **Session resume** — automatically detects Claude Code, Codex, and Pi session IDs so relaunched sessions resume where they left off
 - **Codex sandbox and approvals** — fresh and resumed Codex sessions launch with `--no-daemon --sandbox workspace-write --ask-for-approval on-request`, bypassing the shared background server and overriding the sandbox and approval settings in your Codex config. Codex decides when to request approval.
 - **Claude bypass permissions ready** — Claude sessions launch with `--allow-dangerously-skip-permissions`, so you can select "bypass permissions" mode from inside Claude Code (Shift+Tab) when you want it; it is not enabled automatically
-- **Claude session names** — Claude sessions launch with `--name <tmux name>`, so Claude Code shows the Nexus session's name in its prompt box, `/resume` picker and terminal title, and hooks receive it as `session_title`. Renaming a session in Nexus takes effect in Claude on its next launch
+- **Claude session names** — Claude sessions launch with `--name <tmux name>`, so Claude Code shows the Nexus session's name in its prompt box, `/resume` picker and terminal title, and hooks receive it as `session_title`. Renaming a session in Nexus takes effect in Claude on its next launch, including a resumed one (`--name` replaces the title Claude stored for it), from both the TUI and `nexus launch`
 - **CLI + JSON output** — scriptable interface for all operations (`nexus list --json`)
 - **Lazygit integration** — open lazygit in any session's working directory with `Alt+l`
 - **Editor integration** — open your editor in any session's working directory with `Alt+v`

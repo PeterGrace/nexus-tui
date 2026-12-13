@@ -166,9 +166,9 @@ fn run_cli(command: cli::Commands, json: bool) -> Result<()> {
             let cwd = db
                 .get_session_cwd(&session_id)?
                 .ok_or_else(|| color_eyre::eyre::eyre!("Session '{}' has no cwd", session_id))?;
-            let name = sanitize_tmux_name(&session_id);
             let tree = db.get_visible_tree(true)?;
             let session = find_session_in_tree(&tree, &session_id);
+            let name = launch_tmux_name(session, &session_id);
             let agent = session
                 .map(|s| s.agent)
                 .unwrap_or(types::SessionAgent::Claude);
@@ -380,6 +380,15 @@ fn run_tui() -> Result<()> {
     result
 }
 
+/// The tmux name to launch a session under: its stored tmux name, as the TUI
+/// uses, falling back to the sanitized session id. Claude also gets this name
+/// as `--name`, so a relaunch keeps the session's Nexus name.
+fn launch_tmux_name(session: Option<&types::SessionSummary>, session_id: &str) -> String {
+    session
+        .and_then(|s| s.tmux_name.clone())
+        .unwrap_or_else(|| sanitize_tmux_name(session_id))
+}
+
 fn find_session_in_tree<'a>(
     tree: &'a [types::TreeNode],
     id: &str,
@@ -540,4 +549,35 @@ fn acquire_lock() -> Result<fslock::LockFile> {
     }
 
     Ok(lock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_tmux_name_prefers_stored_tmux_name() {
+        let tree = mock::mock_tree();
+        let mut session = find_session_in_tree(&tree, "a1b2c3d4").unwrap().clone();
+        session.tmux_name = Some("renamed-session".to_string());
+        assert_eq!(
+            launch_tmux_name(Some(&session), "a1b2c3d4"),
+            "renamed-session"
+        );
+    }
+
+    #[test]
+    fn launch_tmux_name_falls_back_to_sanitized_id() {
+        let tree = mock::mock_tree();
+        let mut session = find_session_in_tree(&tree, "a1b2c3d4").unwrap().clone();
+        session.tmux_name = None;
+        assert_eq!(
+            launch_tmux_name(Some(&session), "a1b2c3d4"),
+            sanitize_tmux_name("a1b2c3d4")
+        );
+        assert_eq!(
+            launch_tmux_name(None, "a1b2c3d4"),
+            sanitize_tmux_name("a1b2c3d4")
+        );
+    }
 }
