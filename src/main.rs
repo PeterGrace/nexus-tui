@@ -166,9 +166,9 @@ fn run_cli(command: cli::Commands, json: bool) -> Result<()> {
             let cwd = db
                 .get_session_cwd(&session_id)?
                 .ok_or_else(|| color_eyre::eyre::eyre!("Session '{}' has no cwd", session_id))?;
-            let name = sanitize_tmux_name(&session_id);
             let tree = db.get_visible_tree(true)?;
             let session = find_session_in_tree(&tree, &session_id);
+            let name = launch_tmux_name(session, &session_id);
             let agent = session
                 .map(|s| s.agent)
                 .unwrap_or(types::SessionAgent::Claude);
@@ -288,10 +288,11 @@ fn run_cli(command: cli::Commands, json: bool) -> Result<()> {
         }
         cli::Commands::Rename { session_id, name } => {
             let _lock = acquire_lock()?;
-            let new_tmux_name = tmux::sanitize_tmux_name(&name);
-            // Rename the live tmux session if it exists
             let tree = db.get_tree()?;
-            if let Some(session) = find_session_in_tree(&tree, &session_id) {
+            let session = find_session_in_tree(&tree, &session_id);
+            let new_tmux_name = rename_tmux_name(&db, session, &session_id, &name)?;
+            // Rename the live tmux session if it exists
+            if let Some(session) = session {
                 if let Some(ref old_tmux) = session.tmux_name {
                     let tmux = tmux::TmuxManager::new(&config.tmux.socket_name);
                     let _ = tmux.rename_session(old_tmux, &new_tmux_name);
@@ -301,10 +302,13 @@ fn run_cli(command: cli::Commands, json: bool) -> Result<()> {
             if json {
                 println!(
                     "{}",
-                    serde_json::json!({"status": "renamed", "session": session_id, "name": name})
+                    serde_json::json!({"status": "renamed", "session": session_id, "name": name, "tmux_name": new_tmux_name})
                 );
             } else {
-                println!("Renamed session '{}' to '{}'", session_id, name);
+                println!(
+                    "Renamed session '{}' to '{}' (tmux name '{}')",
+                    session_id, name, new_tmux_name
+                );
             }
         }
         cli::Commands::Move { session_id, group } => {
@@ -378,6 +382,34 @@ fn run_tui() -> Result<()> {
     let result = app::App::new(config, tree, tmux, tmux_available, tmux_sessions, db).run(terminal);
     ratatui::restore();
     result
+}
+
+/// The tmux name to launch a session under, as the TUI relaunch picks it: its
+/// stored tmux name, else its full session id sanitized. When no session
+/// matches, the id as typed. Claude also gets this name as `--name`, so a
+/// relaunch keeps the session's Nexus name.
+fn launch_tmux_name(session: Option<&types::SessionSummary>, session_id: &str) -> String {
+    session
+        .map(|s| {
+            s.tmux_name
+                .clone()
+                .unwrap_or_else(|| sanitize_tmux_name(&s.session_id))
+        })
+        .unwrap_or_else(|| sanitize_tmux_name(session_id))
+}
+
+/// The tmux name `nexus rename` stores: `name` sanitized and kept unique
+/// among sessions, as the TUI rename does, because `nexus launch` starts the
+/// session under it and passes it to Claude as `--name`. The session itself
+/// is excluded by its full id, so a typed id prefix still works.
+fn rename_tmux_name(
+    db: &db::Database,
+    session: Option<&types::SessionSummary>,
+    session_id: &str,
+    name: &str,
+) -> Result<String> {
+    let exclude_id = session.map_or(session_id, |s| s.session_id.as_str());
+    db.next_unique_tmux_name(&sanitize_tmux_name(name), Some(exclude_id))
 }
 
 fn find_session_in_tree<'a>(
@@ -540,4 +572,80 @@ fn acquire_lock() -> Result<fslock::LockFile> {
     }
 
     Ok(lock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_tmux_name_prefers_stored_tmux_name() {
+        let tree = mock::mock_tree();
+        let mut session = find_session_in_tree(&tree, "a1b2c3d4").unwrap().clone();
+        session.tmux_name = Some("renamed-session".to_string());
+        assert_eq!(
+            launch_tmux_name(Some(&session), "a1b2c3d4"),
+            "renamed-session"
+        );
+    }
+
+    #[test]
+    fn launch_tmux_name_falls_back_to_sanitized_id() {
+        let tree = mock::mock_tree();
+        let mut session = find_session_in_tree(&tree, "a1b2c3d4").unwrap().clone();
+        session.tmux_name = None;
+        // A typed id prefix still names the session by its full id, as the TUI does.
+        assert_eq!(
+            launch_tmux_name(Some(&session), "a1b2c3d4"),
+            sanitize_tmux_name(&session.session_id)
+        );
+        assert_eq!(
+            launch_tmux_name(None, "a1b2c3d4"),
+            sanitize_tmux_name("a1b2c3d4")
+        );
+    }
+
+    #[test]
+    fn rename_tmux_name_dedupes_and_excludes_the_session_itself() {
+        let db = db::Database::open_in_memory().unwrap();
+        let foo = db
+            .create_nexus_session_with_agent(
+                "foo",
+                "/tmp",
+                "foo",
+                None,
+                types::SessionAgent::Claude,
+            )
+            .unwrap();
+        db.create_nexus_session_with_agent("bar", "/tmp", "bar", None, types::SessionAgent::Claude)
+            .unwrap();
+        let tree = db.get_tree().unwrap();
+        let bar = tree_sessions(&tree)
+            .into_iter()
+            .find(|s| s.display_name == "bar")
+            .unwrap();
+
+        // Another session's name is taken, so it gets a suffix.
+        assert_eq!(
+            rename_tmux_name(&db, Some(&bar), &bar.session_id, "foo").unwrap(),
+            "foo-2"
+        );
+        // A session keeps its own name, found by a typed id prefix.
+        let foo_session = find_session_in_tree(&tree, &foo[..8]);
+        assert_eq!(
+            rename_tmux_name(&db, foo_session, &foo[..8], "foo").unwrap(),
+            "foo"
+        );
+    }
+
+    fn tree_sessions(tree: &[types::TreeNode]) -> Vec<types::SessionSummary> {
+        let mut out = Vec::new();
+        for node in tree {
+            match node {
+                types::TreeNode::Session(s) => out.push(s.clone()),
+                types::TreeNode::Group(g) => out.extend(tree_sessions(&g.children)),
+            }
+        }
+        out
+    }
 }

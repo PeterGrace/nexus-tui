@@ -26,10 +26,21 @@ struct AgentCommand {
     args: Vec<String>,
 }
 
-fn agent_command(agent: SessionAgent, resume_id: Option<&str>) -> Result<AgentCommand> {
+/// Build the program and arguments that start `agent` in a tmux session.
+///
+/// `name` is the session's tmux name. Claude Code gets it as `--name`, its
+/// session display name, which shows in Claude's prompt box, `/resume` picker
+/// and terminal title, and reaches Claude Code hooks as `session_title`. Nexus
+/// keeps tmux names unique, so each running session gets a distinct name, and
+/// the same name again when it is relaunched.
+fn agent_command(agent: SessionAgent, name: &str, resume_id: Option<&str>) -> Result<AgentCommand> {
     match agent {
         SessionAgent::Claude => {
-            let mut args = vec!["--allow-dangerously-skip-permissions".to_string()];
+            let mut args = vec![
+                "--allow-dangerously-skip-permissions".to_string(),
+                "--name".to_string(),
+                name.to_string(),
+            ];
             if let Some(id) = resume_id {
                 args.extend(["--resume".to_string(), id.to_string()]);
             }
@@ -118,7 +129,8 @@ impl TmuxManager {
     /// Launch a new detached tmux session that runs `claude`.
     ///
     /// If `resume_id` is provided, launches `claude --resume <id>` so Claude
-    /// Code picks up the previous conversation.
+    /// Code picks up the previous conversation. The tmux session name is also
+    /// passed as `--name`, Claude Code's session display name.
     ///
     /// Always passes `--allow-dangerously-skip-permissions` so the session's
     /// "bypass permissions" mode is selectable from inside Claude Code. This
@@ -141,7 +153,7 @@ impl TmuxManager {
         resume_id: Option<&str>,
     ) -> Result<()> {
         Self::validate_target(name)?;
-        let agent_cmd = agent_command(agent, resume_id)?;
+        let agent_cmd = agent_command(agent, name, resume_id)?;
         let mut cmd = Command::new("tmux");
         cmd.args(["-L", &self.socket_name])
             .args(["new-session", "-d", "-s", name, "-c", cwd])
@@ -1034,10 +1046,14 @@ session-c:win3:0:\n";
     #[test]
     fn test_agent_command_fresh_claude() {
         assert_eq!(
-            agent_command(SessionAgent::Claude, None).unwrap(),
+            agent_command(SessionAgent::Claude, "nexus-sess", None).unwrap(),
             AgentCommand {
                 program: "claude",
-                args: vec!["--allow-dangerously-skip-permissions".to_string()],
+                args: vec![
+                    "--allow-dangerously-skip-permissions".to_string(),
+                    "--name".to_string(),
+                    "nexus-sess".to_string(),
+                ],
             }
         );
     }
@@ -1045,11 +1061,13 @@ session-c:win3:0:\n";
     #[test]
     fn test_agent_command_resumed_claude() {
         assert_eq!(
-            agent_command(SessionAgent::Claude, Some("claude-id")).unwrap(),
+            agent_command(SessionAgent::Claude, "nexus-sess", Some("claude-id")).unwrap(),
             AgentCommand {
                 program: "claude",
                 args: vec![
                     "--allow-dangerously-skip-permissions".to_string(),
+                    "--name".to_string(),
+                    "nexus-sess".to_string(),
                     "--resume".to_string(),
                     "claude-id".to_string(),
                 ],
@@ -1060,7 +1078,7 @@ session-c:win3:0:\n";
     #[test]
     fn test_agent_command_fresh_codex() {
         assert_eq!(
-            agent_command(SessionAgent::Codex, None).unwrap(),
+            agent_command(SessionAgent::Codex, "nexus-sess", None).unwrap(),
             AgentCommand {
                 program: "codex",
                 args: vec![
@@ -1077,7 +1095,7 @@ session-c:win3:0:\n";
     #[test]
     fn test_agent_command_resumed_codex() {
         assert_eq!(
-            agent_command(SessionAgent::Codex, Some("codex-id")).unwrap(),
+            agent_command(SessionAgent::Codex, "nexus-sess", Some("codex-id")).unwrap(),
             AgentCommand {
                 program: "codex",
                 args: vec![
@@ -1096,7 +1114,7 @@ session-c:win3:0:\n";
     #[test]
     fn test_agent_command_fresh_pi() {
         assert_eq!(
-            agent_command(SessionAgent::Pi, None).unwrap(),
+            agent_command(SessionAgent::Pi, "nexus-sess", None).unwrap(),
             AgentCommand {
                 program: "pi",
                 args: Vec::new(),
@@ -1107,7 +1125,7 @@ session-c:win3:0:\n";
     #[test]
     fn test_agent_command_resumed_pi() {
         assert_eq!(
-            agent_command(SessionAgent::Pi, Some("pi-id")).unwrap(),
+            agent_command(SessionAgent::Pi, "nexus-sess", Some("pi-id")).unwrap(),
             AgentCommand {
                 program: "pi",
                 args: vec!["--session-id".to_string(), "pi-id".to_string()],
@@ -1117,7 +1135,7 @@ session-c:win3:0:\n";
 
     #[test]
     fn test_agent_command_rejects_unknown_agent() {
-        let error = agent_command(SessionAgent::Unknown, None).unwrap_err();
+        let error = agent_command(SessionAgent::Unknown, "nexus-sess", None).unwrap_err();
         assert!(error.to_string().contains("unknown coding agent"));
     }
 
